@@ -250,7 +250,7 @@ function renderPasos(tipo, estado){
   document.getElementById('progreso-fill').style.width = (PORCENTAJES[estado] ?? 0) + '%';
 }
 
-const ESTADOS_SIN_COLA_VISIBLE = ['pendiente_pago', 'camino', 'entregado'];
+const ESTADOS_SIN_COLA_VISIBLE = ['pendiente_pago', 'cancelado_sin_pago', 'camino', 'entregado'];
 
 function renderCola(datos){
   const cola = document.getElementById('aviso-cola');
@@ -278,7 +278,9 @@ function renderEstado(datos){
   }
   const textoEstado = datos.estado === 'pendiente_pago'
     ? 'Esperando confirmación de pago…'
-    : 'Estado actual: ' + datos.estado;
+    : datos.estado === 'cancelado_sin_pago'
+      ? 'El pago no se completó a tiempo y el pedido se canceló. Si ya pagaste, escríbenos.'
+      : 'Estado actual: ' + datos.estado;
   document.getElementById('p-estado-txt').textContent = textoEstado;
   renderPasos(datos.tipo, datos.estado);
   renderCola(datos);

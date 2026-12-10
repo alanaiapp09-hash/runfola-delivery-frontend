@@ -217,6 +217,7 @@ input.campo-invalido{border-color:var(--red);}
 
 #sumup-card{min-height:280px; margin:14px 0;}
 .error-pago{color:#ff9a90; font-size:13.5px; margin-top:10px;}
+.estado-pago{color:var(--muted); font-size:13.5px; margin-top:10px;}
 
 .progreso-wrap{margin-bottom:22px;}
 .progreso-bar{height:8px; background:var(--bg3); border-radius:6px; overflow:hidden;}
@@ -1126,6 +1127,45 @@ function mostrarErrorCheckout(msg){
   el.style.display = 'block';
 }
 
+/* ---- Reintento de pago con tarjeta: reutilizar el mismo pedido/checkout en vez de duplicar ---- */
+const PEDIDO_TARJETA_PENDIENTE_KEY = 'runfolaPedidoTarjetaPendiente';
+const REUTILIZAR_CHECKOUT_MS = 15 * 60 * 1000; // más allá de esto, mejor un pedido nuevo
+
+function guardarPedidoTarjetaPendiente(datos){
+  try { localStorage.setItem(PEDIDO_TARJETA_PENDIENTE_KEY, JSON.stringify(datos)); } catch(e) {}
+}
+function obtenerPedidoTarjetaPendiente(){
+  try {
+    const raw = localStorage.getItem(PEDIDO_TARJETA_PENDIENTE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch(e) { return null; }
+}
+function limpiarPedidoTarjetaPendiente(){
+  try { localStorage.removeItem(PEDIDO_TARJETA_PENDIENTE_KEY); } catch(e) {}
+}
+
+// Si el cliente vuelve a pagar el mismo carrito (mismo importe), reutiliza el pedido/checkout
+// pendiente en vez de crear uno nuevo. Devuelve null si no hay nada que reutilizar (pedido nuevo).
+async function intentarReutilizarPedidoTarjeta(totalActual){
+  const pendiente = obtenerPedidoTarjetaPendiente();
+  if (!pendiente || !pendiente.token || pendiente.total !== totalActual) return null;
+  try {
+    const res = await fetch(SERVER + '/pedido/' + encodeURIComponent(pendiente.token) + '/estado', { cache: 'no-store' });
+    if (!res.ok) { limpiarPedidoTarjetaPendiente(); return null; }
+    const datos = await res.json();
+    if (!datos.ok) { limpiarPedidoTarjetaPendiente(); return null; }
+    if (datos.estado === 'recibido') {
+      return { tipo: 'confirmado', orderId: pendiente.orderId, token: pendiente.token, horaPunta: datos.horaPunta };
+    }
+    const dentroDeVentana = typeof datos.creadoHace === 'number' && datos.creadoHace <= REUTILIZAR_CHECKOUT_MS;
+    if (datos.estado === 'pendiente_pago' && datos.checkoutId && dentroDeVentana) {
+      return { tipo: 'reutilizar', orderId: pendiente.orderId, token: pendiente.token, checkoutId: datos.checkoutId };
+    }
+  } catch (e) { /* si falla la comprobación, seguimos y se crea un pedido nuevo */ }
+  limpiarPedidoTarjetaPendiente();
+  return null;
+}
+
 async function realizarPedido(){
   await refrescarEstado();
   if (pausadoWeb) {
@@ -1183,6 +1223,28 @@ async function realizarPedido(){
   const pagaCon = pagaConValido ? vPagaCon : null;
   const propinaEnviar = modoPedido === 'domicilio' ? propina : 0;
   const obsequioEnviar = origen === 'app' ? NOMBRE_OBSEQUIO_APP : null;
+  const granTotalEnviar = round2(total + propinaEnviar);
+
+  if (pagoSeleccionado === 'tarjeta') {
+    const reutilizable = await intentarReutilizarPedidoTarjeta(granTotalEnviar);
+    if (reutilizable) {
+      pedidoActual = {
+        orderId: reutilizable.orderId, token: reutilizable.token,
+        nombre, telefono, correo, direccion: direccionEnvio, modo: modoPedido,
+        items, total, propina: propinaEnviar, granTotal: granTotalEnviar,
+        pago: 'tarjeta', entregaTipo, horaProgramada: entregaTipo === 'programada' ? horaProgramada : null,
+        origen, obsequio: obsequioEnviar
+      };
+      if (reutilizable.tipo === 'confirmado') {
+        limpiarPedidoTarjetaPendiente();
+        cerrarOverlay('overlay-checkout');
+        pedidoConfirmado({ orderId: reutilizable.orderId, estado: 'recibido', token: reutilizable.token, horaPunta: reutilizable.horaPunta });
+      } else {
+        await iniciarPagoTarjeta(reutilizable.orderId, reutilizable.checkoutId);
+      }
+      return;
+    }
+  }
 
   try {
     const res = await fetch(SERVER + '/pedido', {
@@ -1200,7 +1262,7 @@ async function realizarPedido(){
     pedidoActual = {
       orderId: data.orderId, token: data.token,
       nombre, telefono, correo, direccion: direccionEnvio, modo: modoPedido,
-      items, total, propina: propinaEnviar, granTotal: round2(total + propinaEnviar),
+      items, total, propina: propinaEnviar, granTotal: granTotalEnviar,
       pago: pagoSeleccionado, entregaTipo, horaProgramada: entregaTipo === 'programada' ? horaProgramada : null,
       origen, obsequio: obsequioEnviar
     };
@@ -1209,6 +1271,7 @@ async function realizarPedido(){
       cerrarOverlay('overlay-checkout');
       pedidoConfirmado({ orderId: data.orderId, estado: data.estado, token: data.token, horaPunta: data.horaPunta });
     } else {
+      guardarPedidoTarjetaPendiente({ orderId: data.orderId, token: data.token, total: granTotalEnviar });
       await iniciarPagoTarjeta(data.orderId, data.checkoutId);
     }
   } catch (e) {
@@ -1236,46 +1299,88 @@ async function iniciarPagoTarjeta(orderId, checkoutId){
   cerrarOverlay('overlay-checkout');
   document.getElementById('overlay-pago').classList.add('visible');
   document.getElementById('sumup-card').innerHTML = '';
-  document.getElementById('pago-error').style.display = 'none';
+  ocultarEstadoPago();
+  detenerEsperaPago();
 
   window.SumUpCard.mount({
     id: 'sumup-card',
     checkoutId: checkoutId,
     onResponse: function (type, body) {
-      if (type === 'success') {
-        confirmarPagoEnServidor(orderId);
-      } else if (type === 'error') {
-        const err = document.getElementById('pago-error');
-        err.textContent = 'El pago no se pudo completar. Tu pedido NO se ha realizado. Puedes intentarlo de nuevo.';
-        err.style.display = 'block';
-      }
+      // Tanto 'success' como 'error' del widget pasan por la verificación real contra el servidor:
+      // el widget puede fallar sin que SumUp haya cobrado, o al revés, así que nunca nos fiamos
+      // directamente de este callback para decidir si el pedido se realizó o no.
+      esperarConfirmacionPago(orderId);
     }
   });
 }
 
-async function confirmarPagoEnServidor(orderId){
+function mostrarEstadoPago(mensaje, esError){
+  const err = document.getElementById('pago-error');
+  err.textContent = mensaje;
+  err.className = esError ? 'error-pago' : 'estado-pago';
+  err.style.display = 'block';
+}
+function ocultarEstadoPago(){
+  document.getElementById('pago-error').style.display = 'none';
+}
+
+let pagoEsperaTimer = null;
+let pagoEsperaInicio = null;
+const LIMITE_ESPERA_PAGO_MS = 2 * 60 * 1000;
+const INTERVALO_ESPERA_PAGO_MS = 4000;
+
+function detenerEsperaPago(){
+  if (pagoEsperaTimer) clearTimeout(pagoEsperaTimer);
+  pagoEsperaTimer = null;
+  pagoEsperaInicio = null;
+}
+
+async function consultarConfirmarPago(orderId){
   try {
     const res = await fetch(SERVER + '/confirmar-pago', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ orderId })
     });
-    const data = await res.json();
-    if (data.ok) {
-      cerrarOverlay('overlay-pago');
-      pedidoConfirmado({ orderId, estado: data.estado, token: data.token || (pedidoActual && pedidoActual.token), horaPunta: data.horaPunta });
-    } else {
-      const err = document.getElementById('pago-error');
-      err.textContent = 'El pago aún no se ha confirmado. Tu pedido NO se ha realizado todavía. Si ya pagaste, espera unos segundos e inténtalo otra vez.';
-      err.style.display = 'block';
-    }
+    return await res.json();
   } catch (e) {
-    const err = document.getElementById('pago-error');
-    err.textContent = 'Error verificando el pago con el servidor. Tu pedido NO se ha realizado.';
-    err.style.display = 'block';
+    return { ok: false }; // fallo de red hablando con nuestro servidor: no es un FAILED/EXPIRED de SumUp
   }
 }
 
+// Sondea la confirmación del pago hasta 2 minutos. Solo declara el pedido no realizado ante un
+// FAILED/EXPIRED explícito de SumUp; nunca por un simple fallo de conexión con nuestro servidor.
+async function esperarConfirmacionPago(orderId){
+  detenerEsperaPago();
+  pagoEsperaInicio = Date.now();
+  mostrarEstadoPago('Estamos confirmando tu pago…', false);
+
+  async function ciclo(){
+    const data = await consultarConfirmarPago(orderId);
+    if (data.ok) {
+      detenerEsperaPago();
+      limpiarPedidoTarjetaPendiente();
+      cerrarOverlay('overlay-pago');
+      pedidoConfirmado({ orderId, estado: data.estado, token: data.token || (pedidoActual && pedidoActual.token), horaPunta: data.horaPunta });
+      return;
+    }
+    if (data.status === 'FAILED' || data.status === 'EXPIRED') {
+      detenerEsperaPago();
+      limpiarPedidoTarjetaPendiente();
+      mostrarEstadoPago('Tu pedido NO se ha realizado. Puedes intentarlo de nuevo.', true);
+      return;
+    }
+    if (Date.now() - pagoEsperaInicio >= LIMITE_ESPERA_PAGO_MS) {
+      detenerEsperaPago();
+      mostrarEstadoPago('Tu pago se está verificando. Si se ha cobrado, tu pedido entrará en cocina automáticamente. No vuelvas a pagar.', false);
+      return;
+    }
+    pagoEsperaTimer = setTimeout(ciclo, INTERVALO_ESPERA_PAGO_MS);
+  }
+  ciclo();
+}
+
 function cancelarPago(){
+  detenerEsperaPago();
   cerrarOverlay('overlay-pago');
   document.getElementById('overlay-checkout').classList.add('visible');
   mostrarErrorCheckout('Pago cancelado. Tu pedido NO se ha realizado.');
@@ -1338,7 +1443,7 @@ function textoColaYTiempo(pedidosDelante, modo, tiempoMaximoMin){
   return `${fraseCola} ${fraseTiempo}`;
 }
 
-const ESTADOS_SIN_COLA_VISIBLE = ['pendiente_pago', 'camino', 'entregado'];
+const ESTADOS_SIN_COLA_VISIBLE = ['pendiente_pago', 'cancelado_sin_pago', 'camino', 'entregado'];
 
 async function actualizarColaConfirmacion(token, modo){
   const cola = document.getElementById('exito-cola');
