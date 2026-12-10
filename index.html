@@ -147,7 +147,7 @@ section.vista.activa{display:block;}
 .qty-ctrl button{width:28px; height:28px; border-radius:50%; border:1px solid var(--line); background:var(--bg3); color:var(--cream); cursor:pointer;}
 .cart-total{display:flex; justify-content:space-between; font-size:18px; font-weight:700; margin:16px 0;}
 .aviso-minimo{background:rgba(225,38,25,.15); color:#ff9a90; border:1px solid var(--red); border-radius:10px; padding:10px 12px; font-size:13px; margin-bottom:12px;}
-.aviso-horapunta{background:rgba(242,169,0,.14); border:1px solid #F2A900; color:#ffd27a; border-radius:10px; padding:10px 12px; font-size:13px; margin:12px 0; line-height:1.5; text-align:left;}
+.aviso-cola{background:var(--bg3); border:1px solid var(--line); color:var(--cream); border-radius:10px; padding:10px 12px; font-size:13px; margin:12px 0; line-height:1.5; text-align:left;}
 .exito-resumen{text-align:left; background:var(--bg3); border-radius:10px; padding:12px 14px; margin:14px 0; font-size:13.5px;}
 .exito-resumen .linea{display:flex; justify-content:space-between; padding:4px 0; color:var(--muted);}
 .exito-resumen .linea b{color:var(--cream);}
@@ -587,9 +587,7 @@ input.campo-invalido{border-color:var(--red);}
   <div class="modal" style="text-align:center;">
     <h2 style="color:var(--green);">✅ Pedido nº <span id="exito-orderid"></span> recibido</h2>
     <p style="margin:14px 0;">Tu pedido ya está en marcha. No hace falta llamar.</p>
-    <div id="exito-horapunta" class="aviso-horapunta" style="display:none;">
-      Entre las 20:00 y las 22:00 tenemos alta demanda: tu pedido puede tardar unos 15 minutos más de lo habitual.
-    </div>
+    <div id="exito-cola" class="aviso-cola" style="display:none;"></div>
     <div id="exito-resumen" class="exito-resumen"></div>
     <a class="btn-principal" id="exito-link-seguimiento" style="display:block; text-decoration:none; text-align:center; margin-bottom:10px;">Ver estado de mi pedido</a>
     <div id="exito-notif-wrap"></div>
@@ -1329,17 +1327,46 @@ function guardarUltimoPedidoLink(token){
   return link;
 }
 
+// Frase de pedidos por delante + tiempo máximo (mismo criterio que pedido.html).
+function textoColaYTiempo(pedidosDelante, modo, tiempoMaximoMin){
+  const fraseCola = pedidosDelante === 0 ? 'Tu pedido es el siguiente en cocina.'
+    : pedidosDelante === 1 ? 'Hay 1 pedido por delante del tuyo.'
+    : `Hay ${pedidosDelante} pedidos por delante del tuyo.`;
+  const fraseTiempo = modo === 'recogida'
+    ? `Listo para recoger en un máximo de ${tiempoMaximoMin} min.`
+    : `Llegará en un máximo de ${tiempoMaximoMin} min.`;
+  return `${fraseCola} ${fraseTiempo}`;
+}
+
+const ESTADOS_SIN_COLA_VISIBLE = ['pendiente_pago', 'camino', 'entregado'];
+
+async function actualizarColaConfirmacion(token, modo){
+  const cola = document.getElementById('exito-cola');
+  try {
+    const res = await fetch(SERVER + '/pedido/' + encodeURIComponent(token) + '/estado', { cache: 'no-store' });
+    const datos = await res.json();
+    if (!datos.ok || ESTADOS_SIN_COLA_VISIBLE.includes(datos.estado)) {
+      cola.style.display = 'none';
+      return;
+    }
+    cola.textContent = textoColaYTiempo(datos.pedidosDelante, modo, datos.tiempoMaximoMin);
+    cola.style.display = 'block';
+  } catch (e) {
+    cola.style.display = 'none';
+  }
+}
+
 function pedidoConfirmado(datos){
   carrito = [];
   renderCarrito();
   limpiarFormularioCheckout();
   document.getElementById('exito-orderid').textContent = datos.orderId;
-  document.getElementById('exito-horapunta').style.display = datos.horaPunta ? 'block' : 'none';
   document.getElementById('exito-resumen').innerHTML = renderResumenHtml(pedidoActual);
   const link = guardarUltimoPedidoLink(datos.token);
   guardarUltimoOrderId(datos.orderId);
   document.getElementById('exito-link-seguimiento').href = link;
   document.getElementById('overlay-exito').classList.add('visible');
+  actualizarColaConfirmacion(datos.token, pedidoActual && pedidoActual.modo);
   renderBloquesNotifPedido();
   actualizarBannerPedidoCurso();
   actualizarSeguimientoTab();
