@@ -348,7 +348,7 @@ input.campo-invalido{border-color:var(--red);}
   <img src="icons/icon-512.png" alt="Runfola">
   <h2>Descarga la app de Runfola</h2>
   <ul class="bienvenida-ventajas">
-    <li>🎁 Entrante de regalo en cada pedido desde la app</li>
+    <li>🎁 Entrante del día de regalo en cada pedido desde la app</li>
     <li>🛵 Envío a domicilio gratis (pedido mínimo 25 €)</li>
   </ul>
   <div id="bienvenida-accion"></div>
@@ -501,17 +501,11 @@ input.campo-invalido{border-color:var(--red);}
     <h2>Tus datos</h2>
     <div id="aviso-horario-checkout" class="aviso-minimo" style="display:none;"></div>
     <div id="obsequio-app-wrap" style="display:none;">
-      <label>🎁 Tu entrante de regalo por pedir desde la app</label>
-      <div class="entrega-opciones" id="obsequio-opciones">
-        <button type="button" class="entrega-op" data-valor="Tequeños" onclick="seleccionarObsequio('Tequeños')">Tequeños</button>
-        <button type="button" class="entrega-op" data-valor="Aros de Cebolla" onclick="seleccionarObsequio('Aros de Cebolla')">Aros de cebolla</button>
-        <button type="button" class="entrega-op" data-valor="Patatas Alioli" onclick="seleccionarObsequio('Patatas Alioli')">Patatas alioli</button>
-      </div>
-      <span class="legal-promos">Según disponibilidad.</span>
+      <div class="obsequio-app-aviso" style="margin-top:14px;">🎁 Incluye tu entrante del día de regalo (según disponibilidad de cocina)</div>
     </div>
     <div id="aviso-pide-app" style="display:none;">
       <div class="obsequio-app-aviso">
-        📲 Pide desde la app y llévate un entrante gratis en cada pedido
+        📲 Pide desde la app y llévate el entrante del día gratis en cada pedido
         <div><button type="button" class="btn-secundario" onclick="abrirBienvenidaManual()">Instalar app</button></div>
       </div>
     </div>
@@ -729,8 +723,9 @@ let entregaTipo = 'asap';   // 'asap' | 'programada'
 let pedidoActual = null;
 let propina = 0;
 let propinaTipo = 'ninguna';   // 'ninguna' | 'redondeo' | '1' | '2'
-let obsequioSeleccionado = null;
-const OBSEQUIOS_APP = ['Tequeños', 'Aros de Cebolla', 'Patatas Alioli'];
+// El obsequio es siempre el entrante del día (la cocina decide según disponibilidad);
+// el cliente ya no elige. Se envía en cualquier pedido hecho desde la app instalada.
+const NOMBRE_OBSEQUIO_APP = 'Entrante del día';
 
 function fmt(n){ return n.toFixed(2).replace('.', ',') + ' €'; }
 function round2(n){ return Math.round(n*100)/100; }
@@ -886,6 +881,9 @@ function renderCarrito(){
     </div>
   `).join('') : '<p class="vacio">Tu carrito está vacío.</p>';
 
+  if (carrito.length && esStandalone()) {
+    html += `<div class="envio-linea"><span>🎁 Entrante del día (regalo app)</span><span>0,00 €</span></div>`;
+  }
   if (carrito.length && modoPedido === 'domicilio' && total >= PEDIDO_MINIMO) {
     html += `<div class="envio-linea"><span>Envío a domicilio</span><span>Gratis</span></div>`;
   }
@@ -1102,26 +1100,16 @@ function seguirComprando(){
   mostrarVista('carta');
 }
 
-function seleccionarObsequio(valor){
-  obsequioSeleccionado = valor;
-  document.querySelectorAll('#obsequio-opciones .entrega-op').forEach((btn) => {
-    btn.classList.toggle('sel', btn.dataset.valor === valor);
-  });
-}
-
 function actualizarBloqueObsequioApp(){
   const esApp = esStandalone();
   document.getElementById('obsequio-app-wrap').style.display = esApp ? 'block' : 'none';
   document.getElementById('aviso-pide-app').style.display = esApp ? 'none' : 'block';
-  if (!esApp) obsequioSeleccionado = null;
 }
 
 function abrirCheckout(){
   cerrarOverlay('overlay-carrito');
   actualizarCheckoutModo();
   comprobarHorarioCheckout();
-  obsequioSeleccionado = null;
-  document.querySelectorAll('#obsequio-opciones .entrega-op').forEach((btn) => btn.classList.remove('sel'));
   actualizarBloqueObsequioApp();
   document.getElementById('overlay-checkout').classList.add('visible');
   refrescarEstado();
@@ -1176,9 +1164,6 @@ async function realizarPedido(){
     return mostrarErrorCheckout(`Pedido mínimo ${PEDIDO_MINIMO} €.`);
   }
   const origen = esStandalone() ? 'app' : 'web';
-  if (origen === 'app' && !obsequioSeleccionado) {
-    return mostrarErrorCheckout('Elige tu entrante de regalo por pedir desde la app.');
-  }
 
   const pagaConEl = document.getElementById('chk-pagacon');
   const vPagaCon = parseFloat(pagaConEl.value);
@@ -1199,7 +1184,7 @@ async function realizarPedido(){
   const direccionEnvio = modoPedido === 'domicilio' ? direccion : '';
   const pagaCon = pagaConValido ? vPagaCon : null;
   const propinaEnviar = modoPedido === 'domicilio' ? propina : 0;
-  const obsequioEnviar = origen === 'app' ? obsequioSeleccionado : null;
+  const obsequioEnviar = origen === 'app' ? NOMBRE_OBSEQUIO_APP : null;
 
   try {
     const res = await fetch(SERVER + '/pedido', {
@@ -1324,7 +1309,7 @@ function renderResumenHtml(p){
   const entregaTxt = p.entregaTipo === 'programada' ? ('📅 Programado para las ' + p.horaProgramada) : '⏱️ Lo antes posible';
   let html = lineas;
   if (p.obsequio) {
-    html += `<div class="linea"><span>🎁 Obsequio app: ${p.obsequio}</span><b>0,00 €</b></div>`;
+    html += `<div class="linea"><span>🎁 Entrante del día (regalo app)</span><b>0,00 €</b></div>`;
   }
   html += '<hr>';
   html += `<div class="linea"><span>Total</span><b>${fmt(p.total)}</b></div>`;
